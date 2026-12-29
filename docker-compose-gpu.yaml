@@ -1,0 +1,78 @@
+services:
+  ml-workspace-gpu:
+    image: .
+    container_name: ml-workspace-gpu
+    hostname: ml-workspace-gpu
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Read from .env (same file docker-compose.yml uses) so the same value also drives the
+      # home-directory volume mount path further down, kept in sync automatically.
+      WORKSPACE_AUTH_USER: "${WORKSPACE_AUTH_USER}"
+      WORKSPACE_AUTH_PASSWORD: "${WORKSPACE_AUTH_PASSWORD}"
+      VNC_PW: "${VNC_PW}"
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    # No runtime: sysbox-runc here (unlike docker-compose.yml) - confirmed incompatible with GPU
+    # device reservation. The NVIDIA container runtime's own prestart hook fails outright under
+    # sysbox's user-namespace remapping: "Running hook #0:: error running hook: exit status 1 ...
+    # failed to determined container root: failed to open OCI spec file ... permission denied" -
+    # the container never starts at all.
+    #
+    # privileged: true is used instead to get Docker-in-Docker working here - it disables nearly
+    # all of Docker's container isolation (seccomp, AppArmor, device restrictions). Combined with
+    # the passwordless sudo every developer already has inside their own workspace, this
+    # effectively grants every developer root on this shared GPU host itself, not just their own
+    # container - they could reach and tamper with other containers, host files, kernel modules.
+    # Chosen deliberately over the docker-compose.yml sysbox-runc approach because sysbox doesn't
+    # work alongside GPU device reservation on this host; there was no narrower option available.
+    privileged: true
+    volumes:
+      - changeme-username-gpu-workspace:/workspace
+      # Persists the developer's home directory (dotfiles, VS Code settings, shell history, any
+      # Downloads/Documents a browser creates) across container recreation - everything outside
+      # /workspace and this path lives in the container's own throwaway layer and is lost whenever
+      # the container is recreated (not just restarted).
+      - changeme-username-gpu-DATA:/home/${WORKSPACE_AUTH_USER}
+      # lxcfs must be installed and running on the HOST first (apt install lxcfs && systemctl
+      # enable --now lxcfs) - these bind-mount its virtual, cgroup-aware /proc files over the
+      # container's own, so lscpu/free/nproc/top show this container's actual cpus/mem_limit
+      # instead of the host's. If lxcfs isn't set up on the host, remove these 6 lines - the
+      # cpuset/mem_limit below still apply as real, kernel-enforced limits either way.
+      - /var/lib/lxcfs/proc/cpuinfo:/proc/cpuinfo:rw
+      - /var/lib/lxcfs/proc/meminfo:/proc/meminfo:rw
+      - /var/lib/lxcfs/proc/diskstats:/proc/diskstats:rw
+      - /var/lib/lxcfs/proc/stat:/proc/stat:rw
+      - /var/lib/lxcfs/proc/swaps:/proc/swaps:rw
+      - /var/lib/lxcfs/proc/uptime:/proc/uptime:rw
+    shm_size: "2g"
+    # cpuset (pins to these exact physical cores) is used instead of a cpus: time quota because
+    # lscpu/nproc read actual CPU affinity, not CFS quota - see docker-compose.yml for the full
+    # explanation. Adjust "0-3" to whichever cores you want reserved for this container.
+    cpuset: "0-3"
+    mem_limit: "16g"
+    # Requires the NVIDIA Container Toolkit (nvidia-ctk / nvidia-docker2) installed on the host -
+    # without it, Docker has no way to pass GPU devices into the container.
+    #
+    # device_ids pins this container to a specific physical GPU by index (run `nvidia-smi -L` on
+    # the host to see indices/UUIDs) - use this instead of `count: N` when running multiple GPU
+    # containers on the same host that each need a distinct, dedicated GPU. Change "0" if you want
+    # a different card.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+
+# Named volume declarations can't use ${WORKSPACE_AUTH_USER} interpolation here - Compose only
+# substitutes variables in values, not in these top-level mapping keys. These two literal names
+# must be kept in sync by hand with WORKSPACE_AUTH_USER in .env - the service's own volume
+# *mounts* above do interpolate correctly (they're values, not keys), so as long as these match
+# .env's actual value, everything links up correctly. Named distinctly from docker-compose.yml's
+# volumes (extra -gpu- segment) so the two don't collide if ever run from the same directory,
+# where Compose would otherwise default both to the same project name.
+volumes:
+  changeme-username-gpu-workspace:
+  changeme-username-gpu-DATA:

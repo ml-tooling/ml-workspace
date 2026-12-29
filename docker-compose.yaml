@@ -1,0 +1,52 @@
+services:
+  ml-workspace:
+    image: .
+    container_name: ml-workspace
+    hostname: ml-workspace
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # WORKSPACE_AUTH_USER is read from .env (via ${...} below) instead of hardcoded here, so the
+      # same value also drives the home-directory volume mount path further down - keeping them in
+      # sync automatically instead of needing to edit both places whenever the username changes.
+      WORKSPACE_AUTH_USER: "${WORKSPACE_AUTH_USER}"
+      WORKSPACE_AUTH_PASSWORD: "${WORKSPACE_AUTH_PASSWORD}"
+      VNC_PW: "${VNC_PW}"
+    # sysbox-runc removed from the host - was giving safely-isolated Docker-in-Docker via a nested
+    # user namespace, but caused enough host-install friction (broken unrelated apt packages
+    # blocking install, and separately confirmed incompatible with GPU device reservation on the
+    # GPU flavor) that we standardized on privileged: true for both flavors instead.
+    #
+    # privileged: true disables nearly all of Docker's container isolation (seccomp, AppArmor,
+    # device restrictions). Combined with developers' passwordless sudo, this effectively grants
+    # every developer root on this host itself, not just their own container - they could reach
+    # and tamper with other containers, host files, kernel modules. Remove this line entirely if
+    # you don't need Docker-in-Docker.
+    privileged: true
+    volumes:
+      - ${WORKSPACE_AUTH_USER}-workspace:/workspace
+      # Persists the developer's home directory (dotfiles, VS Code settings, shell history, any
+      # Downloads/Documents a browser creates) across container recreation - everything outside
+      # /workspace and this path lives in the container's own throwaway layer and is lost whenever
+      # the container is recreated (not just restarted).
+      - ${WORKSPACE_AUTH_USER}-DATA:/home/${WORKSPACE_AUTH_USER}
+      - /var/lib/lxcfs/proc/cpuinfo:/proc/cpuinfo:rw
+      - /var/lib/lxcfs/proc/meminfo:/proc/meminfo:rw
+      - /var/lib/lxcfs/proc/diskstats:/proc/diskstats:rw
+      - /var/lib/lxcfs/proc/stat:/proc/stat:rw
+      - /var/lib/lxcfs/proc/swaps:/proc/swaps:rw
+      - /var/lib/lxcfs/proc/uptime:/proc/uptime:rw
+    shm_size: "2g"
+    cpuset: "0-3"
+    mem_limit: "16g"
+
+# Named volume declarations can't use ${WORKSPACE_AUTH_USER} interpolation here - Compose only
+# substitutes variables in values, not in these top-level mapping keys (confirmed via `docker
+# compose config`, which rejects it outright). These two literal names must be kept in sync by
+# hand with WORKSPACE_AUTH_USER in .env - the service's own volume *mounts* above do interpolate
+# correctly (they're values, not keys), so as long as these match .env's actual value, everything
+# links up correctly.
+volumes:
+  changeme-username-workspace:
+  changeme-username-DATA:
